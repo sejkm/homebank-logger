@@ -1,6 +1,8 @@
 # Homebank Logger
 
-Homebank Logger is a lightweight Android companion for HomeBank `.xhb` files.
+Homebank Logger is a lightweight Android companion for [HomeBank](https://www.gethomebank.org/) `.xhb` files.
+
+[Source on GitHub](https://github.com/sejkm/homebank-logger) · [APK downloads](https://github.com/sejkm/homebank-logger/releases)
 
 It is not a mobile replacement for HomeBank. The goal is narrower: quickly record, review, and correct transactions on a phone, then keep using the desktop HomeBank application for full accounting work.
 
@@ -12,7 +14,7 @@ Independent companion app, not an official HomeBank release. Try it with a copy 
 
 Grant `Sync folder access` to the folder directly containing your `.xhb` file, then open the individual file. Logger remembers its name and looks it up again after Syncthing replaces it. Existing installations can grant folder access in Settings. Select the containing folder itself, not its parent; Android may restrict selection of storage roots and the Downloads root. If the file is temporarily missing during synchronization, retry after synchronization finishes. External-change checks still apply before saving.
 
-1. Keep your `.xhb` file in a folder synchronized by Syncthing, Proton Drive, Nextcloud, FolderSync, or a similar tool.
+1. Keep your `.xhb` file in a folder synchronized by [Syncthing](https://syncthing.net/) on desktop and [Syncthing-Fork](https://github.com/researchxxl/syncthing-android) ([Android downloads](https://github.com/researchxxl/syncthing-android/releases)) on Android, or use Proton Drive, Nextcloud, FolderSync, or a similar tool.
 2. Open that `.xhb` file in Homebank Logger through Android's file picker.
 3. Let the app remember the selected file for future launches.
 4. Add or edit lightweight transaction entries on the phone.
@@ -108,4 +110,4 @@ Homebank Logger is licensed under GPL-2.0-or-later. See [COPYING](COPYING). Depe
 ## Credits
 
 - The interface icons were created for Homebank Logger.
-- The [app logo](artwork/logo.svg) was created for Homebank Logger. The Android vector drawable is based on that SVG. Homebank Logger is an independent companion and is not endorsed by HomeBank.
+- The app icon is adapted from the HomeBank app icon by Nathan M. Willard, distributed in HomeBank 5.10.2 as `pixmaps/homebank.svg`. The upstream SVG marks the artwork as GPL 2.0. Homebank Logger is an independent companion and is not endorsed by HomeBank.

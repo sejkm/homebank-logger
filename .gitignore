@@ -1,0 +1,16 @@
+.gradle/
+.gradle-user-home/
+.android/
+.kotlin/
+.idea/
+build/
+local.properties
+*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+*.xhb
+*.xhb~
+*.qif
+*.log
