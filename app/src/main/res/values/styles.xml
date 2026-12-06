@@ -1,0 +1,37 @@
+<resources>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowFullscreen">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">#FFFFFF</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:navigationBarColor">#F7F7F2</item>
+        <item name="android:colorAccent">#2E7D5B</item>
+    </style>
+
+    <style name="HomebankCaptureTheme" parent="android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:colorAccent">#2E7D5B</item>
+    </style>
+
+    <style name="HomebankDialogThemeLight" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#2E7D5B</item>
+    </style>
+
+    <style name="HomebankDialogThemeDark" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#303332</item>
+        <item name="android:colorBackground">#303332</item>
+        <item name="android:textColorPrimary">#F0F3F1</item>
+        <item name="android:textColorSecondary">#B2BCB7</item>
+        <item name="android:textColorHint">#919B96</item>
+        <item name="android:editTextColor">#F0F3F1</item>
+        <item name="android:colorAccent">#67C98D</item>
+        <item name="android:navigationBarColor">#252827</item>
+    </style>
+</resources>
