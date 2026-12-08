@@ -29,6 +29,7 @@ Avoid editing the same `.xhb` file on desktop and phone at the same time. If the
 
 - Opens one HomeBank `.xhb` file through Android Storage Access Framework.
 - Remembers and reopens the last selected `.xhb` file while Android still grants access.
+- Uses a local preview cache for unchanged files while preparing XML for editing in the background. The cache is not encrypted.
 - Shows the currently opened file name on the accounts screen.
 - Shows account `Today` balances by default, with optional `Reconciled`, `Cleared`, and `Future` detail columns.
 - Can show/hide inactive accounts, group by type/group/institution, show totals, and expand/collapse account groups.
@@ -42,6 +43,7 @@ Avoid editing the same `.xhb` file on desktop and phone at the same time. If the
 - Preserves payee, category, memo, number, status, reminder flag, and tags where HomeBank file fields support them.
 - Supports split transactions up to HomeBank's `62` line limit.
 - Supports split add/edit/delete/reorder, unassigned remainder display, and category merge.
+- Keeps split selection through bulk edits and sorting; merged rows inherit selection from their source rows.
 - Uses editable full-text autocomplete fields for accounts, payees, categories, memo, and tags.
 - Offers settings for visible payment modes and autocomplete history lookback.
 - Blocks silent save if the source file changed since opening and asks whether to `Save Anyway`.
@@ -49,6 +51,7 @@ Avoid editing the same `.xhb` file on desktop and phone at the same time. If the
 - If Android loses write permission, asks you to select the same `.xhb` file again and then saves into it.
 - Can require biometric/device unlock before displaying the file, with a configurable unlock validity period (5 minutes by default).
 - Writes an internal recovery copy in the background and offers to restore or discard it after interruption. If Android stops the app before a write finishes, only the last completed recovery copy is available.
+- Reuses the completed recovery XML when saving the same state, including directly after restoring it.
 - The Save dot is green when saved, red when changes are pending, and blinks red while writing the main file. You can browse and filter while saving; changes to the accounting file are temporarily blocked.
 - Omits hidden categories and children of hidden categories from transaction and receipt suggestions without changing existing entries.
 

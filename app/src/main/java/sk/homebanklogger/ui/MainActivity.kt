@@ -71,10 +71,13 @@ import sk.homebanklogger.core.SplitLine
 import sk.homebanklogger.core.StoredFilter
 import sk.homebanklogger.core.StoredFilterMatcher
 import sk.homebanklogger.core.Transaction
+import sk.homebanklogger.core.WalletPreviewCache
 import sk.homebanklogger.receipt.EkasaClient
 import sk.homebanklogger.receipt.ReceiptSplitMode
 import java.io.File
 import java.io.FileOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -102,6 +105,13 @@ class MainActivity : Activity() {
     private var openFileAfterFolderGrant = false
     private var hasUnsavedChanges = false
     private var savedWalletState: String? = null
+    private data class PreparedRecovery(
+        val wallet: HomeBankWallet,
+        val generation: Long,
+        val fingerprint: String,
+        val bytes: ByteArray,
+    )
+    @Volatile private var preparedRecovery: PreparedRecovery? = null
     private var saveToolbarButton: ImageButton? = null
     private var headerSubtitleView: TextView? = null
     private var savingWallet = false
@@ -117,6 +127,10 @@ class MainActivity : Activity() {
     }
 
     private fun walletWriteBlocked(): Boolean {
+        if (wallet?.hasDocument == false) {
+            toast("Preparing file for editing. Please wait.")
+            return true
+        }
         if (!savingWallet) return false
         toast("Saving file. Please wait.")
         return true
@@ -236,7 +250,7 @@ class MainActivity : Activity() {
                 }
             }
             Screen.ACCOUNTS -> {
-                if (walletWriteBlocked()) return
+                if (savingWallet && walletWriteBlocked()) return
                 if (hasUnsavedChanges) showUnsavedExitDialog() else moveTaskToBack(true)
             }
             Screen.REPORT -> closeReportDetailOrReturn()
@@ -1849,15 +1863,11 @@ class MainActivity : Activity() {
         }.apply { visibility = View.GONE }
         val selectedCategoryButton = iconTextButton(R.drawable.ic_hb_ope_edit, "Add/edit category for selected") {
             showSelectedSplitCategoryDialog(wallet, draftSplits, selectedSplits.toSet()) {
-                selectedSplits.clear()
-                selectMode = false
                 refreshSplits()
             }
         }.apply { visibility = View.GONE }
         val selectedTagButton = iconTextButton(R.drawable.ic_hb_ope_edit, "Add tag to selected") {
             showSelectedSplitTagDialog(wallet, draftSplits, selectedSplits.toSet()) {
-                selectedSplits.clear()
-                selectMode = false
                 refreshSplits()
             }
         }.apply { visibility = View.GONE }
@@ -1938,14 +1948,31 @@ class MainActivity : Activity() {
         box.addView(selectAllButton, matchWrap())
         box.addView(selectedCategoryButton, matchWrap())
         box.addView(selectedTagButton, matchWrap())
-        box.addView(iconTextButton(R.drawable.ic_sort_homebank, "Sort by category") {
-            val sorted = SplitGrouping.sortByCategoryVolume(draftSplits)
+        fun replaceReorderedSplits(reordered: List<SplitLine>, merging: Boolean = false) {
+            val originalIndices = java.util.IdentityHashMap<SplitLine, Int>()
+            draftSplits.forEachIndexed { index, line -> originalIndices[line] = index }
+            val selectedCategories = if (merging) {
+                selectedSplits.map { draftSplits[it].categoryKey }.toSet()
+            } else {
+                emptySet()
+            }
+            val newSelection = reordered.indices.filter { index ->
+                val line = reordered[index]
+                val originalIndex = originalIndices[line]
+                if (originalIndex != null) originalIndex in selectedSplits
+                else merging && line.categoryKey in selectedCategories
+            }
             draftSplits.clear()
-            draftSplits.addAll(sorted)
+            draftSplits.addAll(reordered)
+            selectedSplits.clear()
+            selectedSplits.addAll(newSelection)
             refresh()
+        }
+        box.addView(iconTextButton(R.drawable.ic_sort_homebank, "Sort by category") {
+            replaceReorderedSplits(SplitGrouping.sortByCategoryVolume(draftSplits))
         }, matchWrap())
         box.addView(iconTextButton(R.drawable.ic_settings_homebank, "Merge by category") {
-            showMergeByCategoryDialog(wallet, draftSplits) { refresh() }
+            showMergeByCategoryDialog(wallet, draftSplits) { replaceReorderedSplits(it, merging = true) }
         }, matchWrap())
         box.addView(list)
         box.addView(primaryButton("Add split line") {
@@ -2178,7 +2205,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showMergeByCategoryDialog(wallet: HomeBankWallet, splits: MutableList<SplitLine>, refresh: () -> Unit) {
+    private fun showMergeByCategoryDialog(wallet: HomeBankWallet, splits: List<SplitLine>, onMerge: (List<SplitLine>) -> Unit) {
         val categoryKeys = splits
             .filter { it.categoryKey != 0 }
             .groupBy { it.categoryKey }
@@ -2191,10 +2218,7 @@ class MainActivity : Activity() {
             .setTitle("Merge by category")
             .setItems(labels.toTypedArray()) { _, which ->
                 val selected = if (which == 0) null else setOf(categoryKeys[which - 1])
-                val merged = SplitGrouping.mergeKnownCategories(splits, selected)
-                splits.clear()
-                splits.addAll(merged)
-                refresh()
+                onMerge(SplitGrouping.mergeKnownCategories(splits, selected))
             }
             .show()
     }
@@ -2751,6 +2775,10 @@ class MainActivity : Activity() {
 
     private fun bindFileToSyncFolder(uri: Uri) {
         val tree = prefs.getString(PREF_SYNC_FOLDER, null)?.let(Uri::parse) ?: return
+        if (prefs.getString(PREF_BOUND_FILE_URI, null) == uri.toString() &&
+            prefs.getString(PREF_BOUND_FOLDER, null) == tree.toString() &&
+            prefs.getString(PREF_BOUND_FILE_NAME, null) != null
+        ) return
         runCatching {
             val fileId = DocumentsContract.getDocumentId(uri)
             val entry = syncFolderFiles(tree).singleOrNull { (_, candidate) ->
@@ -2831,18 +2859,88 @@ class MainActivity : Activity() {
 
     private var walletLoadInProgress = false
 
+    private fun previewCacheFile() = android.util.AtomicFile(File(cacheDir, "wallet-preview.bin"))
+
+    private fun readWalletPreview(snapshot: FileSnapshot): HomeBankWallet? =
+        synchronized(WalletPreviewCache) {
+            runCatching {
+                DataInputStream(previewCacheFile().openRead().buffered()).use { WalletPreviewCache.read(it, snapshot) }
+            }.getOrNull()
+        }
+
+    private fun writeWalletPreview(snapshot: FileSnapshot, wallet: HomeBankWallet, accounts: List<Account> = wallet.accounts) {
+        synchronized(WalletPreviewCache) {
+            runCatching {
+                val file = previewCacheFile()
+                val stream = file.startWrite()
+                try {
+                    val out = DataOutputStream(stream.buffered())
+                    WalletPreviewCache.write(out, snapshot, wallet, accounts)
+                    out.flush()
+                    file.finishWrite(stream)
+                } catch (error: Exception) {
+                    file.failWrite(stream)
+                    throw error
+                }
+            }
+        }
+    }
+
+    private fun showOpenedWallet(uri: Uri, loadedWallet: HomeBankWallet, modified: Long?, snapshot: FileSnapshot, fingerprint: String?) {
+        fileUri = uri
+        bindFileToSyncFolder(uri)
+        lastSavedAtMillis = modified
+        openedSnapshot = snapshot
+        canCheckCurrentFileConflicts = true
+        wallet = loadedWallet
+        savedWalletState = fingerprint
+        hasUnsavedChanges = false
+        pendingAdditions.clear()
+        addedOrdinals.clear()
+        dirtyOrdinals.clear()
+        txnFilterText = ""
+        txnFilterFrom = ""
+        txnFilterTo = ""
+        prefs.edit().putString(PREF_LAST_URI, uri.toString()).apply()
+        if (loadedWallet.hasDocument && hasRecoveryFor(uri)) showRecoveryDialog(uri, loadedWallet)
+        else renderAccounts()
+    }
+
+    private inline fun <T> timedWalletStep(step: String, action: () -> T): T {
+        val start = android.os.SystemClock.elapsedRealtime()
+        try {
+            return action()
+        } finally {
+            android.util.Log.d("WalletTiming", "$step: ${android.os.SystemClock.elapsedRealtime() - start} ms")
+        }
+    }
+
     private fun loadWallet(requestedUri: Uri, quiet: Boolean = false) {
         if (walletLoadInProgress) return
         walletLoadInProgress = true
         val progress = dialogBuilder().setMessage("Opening file...").setCancelable(false).show()
         Thread {
+            var preview: HomeBankWallet? = null
             val result = runCatching {
-                val uri = resolveSyncedFile(requestedUri)
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Cannot read file")
+                val uri = timedWalletStep("open.resolve") { resolveSyncedFile(requestedUri) }
+                val bytes = timedWalletStep("open.read") {
+                    contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Cannot read file")
+                }
                 val modified = queryLastModified(uri)
                 val snapshot = ConflictJournal.snapshot(uri.toString(), bytes)
-                val loadedWallet = HomeBankXml.parse(bytes.toString(Charsets.UTF_8))
-                val fingerprint = HomeBankXml.stateFingerprint(loadedWallet)
+                if (!hasRecoveryFor(uri)) {
+                    preview = timedWalletStep("open.previewCache") { readWalletPreview(snapshot) }
+                    preview?.let { cached ->
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            progress.dismiss()
+                            showOpenedWallet(uri, cached, modified, snapshot, null)
+                        }
+                    }
+                }
+                val loadedWallet = timedWalletStep("open.parse") { HomeBankXml.parse(bytes.toString(Charsets.UTF_8)) }
+                val fingerprint = timedWalletStep("open.fingerprint") { HomeBankXml.stateFingerprint(loadedWallet) }
+                if (preview == null) writeWalletPreview(snapshot, loadedWallet)
                 Triple(uri, loadedWallet, Triple(modified, snapshot, fingerprint))
             }
             runOnUiThread {
@@ -2851,28 +2949,19 @@ class MainActivity : Activity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 runCatching {
                     val (uri, loadedWallet, metadata) = result.getOrThrow()
-                    fileUri = uri
-                    bindFileToSyncFolder(uri)
-                    lastSavedAtMillis = metadata.first
-                    openedSnapshot = metadata.second
-                    canCheckCurrentFileConflicts = true
-                    wallet = loadedWallet
-                    savedWalletState = metadata.third
-                    hasUnsavedChanges = false
-                    pendingAdditions.clear()
-                    addedOrdinals.clear()
-                    dirtyOrdinals.clear()
-                    txnFilterText = ""
-                    txnFilterFrom = ""
-                    txnFilterTo = ""
-                    prefs.edit().putString(PREF_LAST_URI, uri.toString()).apply()
-                    if (hasRecoveryFor(uri)) {
-                        showRecoveryDialog(uri, loadedWallet)
+                    val cached = preview
+                    if (cached != null && wallet === cached) {
+                        cached.attachDocument(loadedWallet)
+                        savedWalletState = metadata.third
                     } else {
-                        renderAccounts()
+                        showOpenedWallet(uri, loadedWallet, metadata.first, metadata.second, metadata.third)
                     }
                 }.onFailure {
-                    if (!quiet) toast(it.message ?: "Cannot open file")
+                    if (preview != null && wallet === preview) {
+                        wallet = null
+                        renderOpenScreen()
+                        toast(it.message ?: "Cannot prepare the opened file")
+                    } else if (!quiet) toast(it.message ?: "Cannot open file")
                     else renderOpenScreen()
                 }
             }
@@ -2880,15 +2969,30 @@ class MainActivity : Activity() {
     }
 
     private fun showRecoveryDialog(uri: Uri, loadedWallet: HomeBankWallet) {
-        val recoveredWallet = runCatching {
-            HomeBankXml.parse(recoveryFile().readText(Charsets.UTF_8))
-        }.getOrElse {
-            clearRecovery()
-            wallet = loadedWallet
-            renderAccounts()
-            toast("The recovery copy was damaged and could not be restored")
-            return
+        val generation = recoveryGeneration.get()
+        val progress = dialogBuilder().setMessage("Reading recovery copy...").setCancelable(false).show()
+        recoveryExecutor.execute {
+            val result = runCatching {
+                timedWalletStep("open.recovery") {
+                    val bytes = recoveryFile().readBytes()
+                    val recoveredWallet = HomeBankXml.parse(bytes.toString(Charsets.UTF_8))
+                    val fingerprint = HomeBankXml.stateFingerprint(recoveredWallet)
+                    PreparedRecovery(recoveredWallet, generation, fingerprint, bytes)
+                }
+            }
+            runOnUiThread {
+                progress.dismiss()
+                if (isFinishing || isDestroyed || wallet !== loadedWallet || generation != recoveryGeneration.get()) return@runOnUiThread
+                result.onSuccess { showRecoveryChoice(uri, loadedWallet, it) }.onFailure {
+                    clearRecovery()
+                    renderAccounts()
+                    toast("The recovery copy was damaged and could not be restored")
+                }
+            }
         }
+    }
+
+    private fun showRecoveryChoice(uri: Uri, loadedWallet: HomeBankWallet, recovery: PreparedRecovery) {
         dialogBuilder()
             .setTitle("Unsaved changes found")
             .setMessage("Homebank Logger recovered changes that were not saved to the opened file.")
@@ -2899,9 +3003,10 @@ class MainActivity : Activity() {
                 renderAccounts()
             }
             .setPositiveButton("Restore unsaved") { _, _ ->
-                wallet = recoveredWallet.withRecomputedBalances()
+                wallet = recovery.wallet.withRecomputedBalances()
+                preparedRecovery = recovery
                 hasUnsavedChanges = true
-                restoreRecoveryMetadata(recoveredWallet, uri)
+                restoreRecoveryMetadata(recovery.wallet, uri)
                 renderAccounts()
             }
             .setCancelable(false)
@@ -2933,6 +3038,9 @@ class MainActivity : Activity() {
         reportDataCache.evictAll()
         reportJob?.cancel(true)
         val currentWallet = wallet ?: return
+        val generation = recoveryGeneration.incrementAndGet()
+        preparedRecovery = null
+        recoveryJob?.cancel(false)
         hasUnsavedChanges = true
         updateSaveIcon()
         val document = runCatching { HomeBankXml.recoverySnapshot(currentWallet) }.getOrElse {
@@ -2944,12 +3052,11 @@ class MainActivity : Activity() {
         val uri = fileUri?.toString()
         val added = recoveryTransactionPositions(currentWallet, addedOrdinals)
         val dirty = recoveryTransactionPositions(currentWallet, dirtyOrdinals)
-        val generation = recoveryGeneration.incrementAndGet()
-        recoveryJob?.cancel(false)
         recoveryJob = recoveryExecutor.submit {
             if (generation != recoveryGeneration.get()) return@submit
             val result = runCatching {
-            val changed = HomeBankXml.stateFingerprint(document) != baseline
+            val fingerprint = HomeBankXml.stateFingerprint(document)
+            val changed = fingerprint != baseline
             if (generation != recoveryGeneration.get()) return@submit
             if (!changed) {
                 deleteRecoveryFiles()
@@ -2973,6 +3080,9 @@ class MainActivity : Activity() {
                 .putStringSet(PREF_RECOVERY_ADDED, added)
                 .putStringSet(PREF_RECOVERY_DIRTY, dirty)
                 .commit())
+            if (generation == recoveryGeneration.get()) {
+                preparedRecovery = PreparedRecovery(currentWallet, generation, fingerprint, bytes)
+            }
             true
             }
             runOnUiThread {
@@ -3003,6 +3113,7 @@ class MainActivity : Activity() {
 
     private fun clearRecovery() {
         recoveryGeneration.incrementAndGet()
+        preparedRecovery = null
         recoveryJob?.cancel(false)
         recoveryExecutor.execute { deleteRecoveryFiles() }
     }
@@ -3075,10 +3186,10 @@ class MainActivity : Activity() {
     }
 
     private fun saveWallet(afterSaved: (() -> Unit)? = null) {
-        if (savingWallet) return
+        if (walletWriteBlocked()) return
         pendingAfterSaveAction = afterSaved
         val requestedUri = fileUri ?: return showSaveRecoveryDialog("No file open", "The original file is unavailable.")
-        val uri = runCatching { resolveSyncedFile(requestedUri) }.getOrElse {
+        val uri = runCatching { timedWalletStep("save.resolve") { resolveSyncedFile(requestedUri) } }.getOrElse {
             toast(it.message ?: "Cannot find file in sync folder")
             return
         }
@@ -3087,12 +3198,12 @@ class MainActivity : Activity() {
             writeWallet(uri, wallet, canReadBackForConflictCheck = false)
             return
         }
-        val hasExternalChanges = runCatching {
+        val hasExternalChanges = runCatching { timedWalletStep("save.conflictCheck") {
             val currentBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Cannot read current file")
             val currentSnapshot = ConflictJournal.snapshot(uri.toString(), currentBytes)
             val opened = openedSnapshot
             opened != null && ConflictJournal.hasChanged(opened, currentSnapshot)
-        }.onFailure {
+        } }.onFailure {
             showConflictDialog(uri, wallet, canReadBackForConflictCheck = false)
         }.getOrNull() ?: return
 
@@ -3217,21 +3328,33 @@ class MainActivity : Activity() {
         canReadBackForConflictCheck: Boolean = true,
         onFailure: (Throwable) -> Unit = { handleSaveWriteFailure(it, wallet) },
     ) {
-        if (savingWallet) return
-        val document = runCatching { HomeBankXml.recoverySnapshot(wallet) }.getOrElse {
+        if (walletWriteBlocked() || !wallet.hasDocument) return
+        val prepared = preparedRecovery?.takeIf {
+            it.wallet === wallet && it.generation == recoveryGeneration.get()
+        }
+        val document = runCatching {
+            if (prepared == null) timedWalletStep("save.snapshot") { HomeBankXml.recoverySnapshot(wallet) } else null
+        }.getOrElse {
             onFailure(it)
             return
         }
         savingWallet = true
+        val previewAccounts = wallet.accounts.toList()
         saveDotVisible = true
         updateSaveIcon()
         saveBlinkHandler.postDelayed(saveBlink, 350)
-        recoveryExecutor.execute {
+        walletSaveExecutor.execute {
             val result = runCatching {
-                val fingerprint = HomeBankXml.stateFingerprint(document)
-                val bytes = HomeBankXml.serialize(document).toByteArray(Charsets.UTF_8)
+                if (prepared != null) android.util.Log.d("WalletTiming", "save.reusedRecovery")
+                val fingerprint = prepared?.fingerprint
+                    ?: timedWalletStep("save.fingerprint") { HomeBankXml.stateFingerprint(checkNotNull(document)) }
+                val bytes = prepared?.bytes
+                    ?: timedWalletStep("save.serialize") { HomeBankXml.serialize(checkNotNull(document)).toByteArray(Charsets.UTF_8) }
                 val snapshot = ConflictJournal.snapshot(uri.toString(), bytes)
-                contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("Cannot write file")
+                timedWalletStep("save.write") {
+                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("Cannot write file")
+                }
+                timedWalletStep("save.previewCache") { writeWalletPreview(snapshot, wallet, previewAccounts) }
                 snapshot to fingerprint
             }
             runOnUiThread {
@@ -5020,6 +5143,7 @@ class MainActivity : Activity() {
         private const val PREF_RECOVERY_DIRTY = "recovery_dirty_ordinals"
         private const val RECOVERY_FILE_NAME = "unsaved-recovery.xhb"
         private val recoveryExecutor = Executors.newSingleThreadExecutor()
+        private val walletSaveExecutor = Executors.newSingleThreadExecutor()
         private val recoveryGeneration = java.util.concurrent.atomic.AtomicLong()
         private var recoveryJob: Future<*>? = null
         private const val TRANSACTION_FILTER_DELAY_MS = 500L

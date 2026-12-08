@@ -20,10 +20,17 @@ object HomeBankXml {
         factory.isNamespaceAware = false
         val document = factory.newDocumentBuilder().parse(InputSource(StringReader(xml)))
         val root = document.documentElement
-        val accountElements = document.elements("account")
+        val sections = mutableMapOf<String, MutableList<Element>>()
+        var child = root.firstChild
+        while (child != null) {
+            if (child is Element) sections.getOrPut(child.tagName) { mutableListOf() }.add(child)
+            child = child.nextSibling
+        }
+        fun entries(name: String): List<Element> = sections[name].orEmpty()
+        val accountElements = entries("account")
 
-        val props = document.first("properties")
-        val rawCategories = document.elements("cat").map { element ->
+        val props = entries("properties").firstOrNull()
+        val rawCategories = entries("cat").map { element ->
             Category(
                 key = element.intAttr("key"),
                 parentKey = element.intAttr("parent"),
@@ -45,7 +52,7 @@ object HomeBankXml {
             dataVersion = root.intAttr("d"),
             title = props?.attr("title").orEmpty(),
             baseCurrencyKey = props?.intAttr("curr") ?: 0,
-            currencies = document.elements("cur").map { element ->
+            currencies = entries("cur").map { element ->
                 Currency(
                     key = element.intAttr("key"),
                     iso = element.attr("iso"),
@@ -54,7 +61,7 @@ object HomeBankXml {
                     rate = element.doubleAttr("rate"),
                 )
             }.toMutableList(),
-            groups = document.elements("grp").map { element ->
+            groups = entries("grp").map { element ->
                 AccountGroup(
                     key = element.intAttr("key"),
                     name = element.attr("name"),
@@ -76,7 +83,7 @@ object HomeBankXml {
                     reconciledDate = element.intAttr("rdate"),
                 )
             }.toMutableList(),
-            payees = document.elements("pay").map { element ->
+            payees = entries("pay").map { element ->
                 Payee(
                     key = element.intAttr("key"),
                     name = element.attr("name"),
@@ -85,11 +92,11 @@ object HomeBankXml {
                 )
             }.toMutableList(),
             categories = categories,
-            tags = document.elements("tag").map { element ->
+            tags = entries("tag").map { element ->
                 Tag(element.intAttr("key"), element.attr("name"))
             }.toMutableList(),
-            filters = document.elements("flt").mapNotNull(::parseStoredFilter),
-            transactions = document.elements("ope").mapIndexed { index, element ->
+            filters = entries("flt").mapNotNull(::parseStoredFilter),
+            transactions = entries("ope").mapIndexed { index, element ->
                 parseTransaction(element, index)
             }.toMutableList(),
         )

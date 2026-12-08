@@ -148,7 +148,7 @@ data class Transaction(
     val transferAmount: Double? = null,
     val splits: List<SplitLine> = emptyList(),
     val ordinal: Int = -1,
-    internal val sourceElement: Element? = null,
+    internal var sourceElement: Element? = null,
 ) {
     val localDate: LocalDate get() = HomeBankDate.fromJulianDay(dateJulian)
     val isIncome: Boolean get() = flags and HomeBankFlags.OF_INCOME != 0
@@ -179,8 +179,8 @@ data class PendingChange(
 )
 
 class HomeBankWallet(
-    val document: Document,
-    val originalAccountFlags: Map<Int, String?>,
+    document: Document?,
+    originalAccountFlags: Map<Int, String?>,
     val fileVersion: String,
     val dataVersion: Int,
     val title: String,
@@ -194,6 +194,19 @@ class HomeBankWallet(
     val filters: List<StoredFilter>,
     val transactions: MutableList<Transaction>,
 ) {
+    private var backingDocument = document
+    val document: Document get() = checkNotNull(backingDocument)
+    var originalAccountFlags = originalAccountFlags
+        private set
+    val hasDocument: Boolean get() = backingDocument != null
+
+    internal fun attachDocument(parsed: HomeBankWallet) {
+        check(transactions.size == parsed.transactions.size)
+        transactions.forEachIndexed { index, txn -> txn.sourceElement = parsed.transactions[index].sourceElement }
+        originalAccountFlags = parsed.originalAccountFlags
+        backingDocument = parsed.document
+    }
+
     fun currency(key: Int): Currency? = currencies.firstOrNull { it.key == key }
     fun account(key: Int): Account? = accounts.firstOrNull { it.key == key }
     fun payee(key: Int): Payee? = payees.firstOrNull { it.key == key }
