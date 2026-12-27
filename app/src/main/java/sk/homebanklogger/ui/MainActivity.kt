@@ -1835,6 +1835,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
+        val splitScroll = ScrollView(this).apply { addView(box) }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val remainder = TextView(this).apply {
             textSize = 14f
@@ -1883,7 +1884,16 @@ class MainActivity : Activity() {
             summary.setTextColor(if (abs(diff) < 0.005 || splits.isEmpty()) COLOR_MUTED else COLOR_EXPENSE)
         }
 
-        fun refresh() {
+        fun refresh(preservePosition: Boolean = false) {
+            val oldScrollY = splitScroll.scrollY
+            val anchorIndex = if (preservePosition) {
+                val viewportBottom = oldScrollY + splitScroll.height - splitScroll.paddingBottom
+                (0 until list.childCount).firstOrNull {
+                    val row = list.getChildAt(it)
+                    list.top + row.bottom > oldScrollY && list.top + row.top < viewportBottom
+                }
+            } else null
+            val anchorOffset = anchorIndex?.let { oldScrollY - list.top - list.getChildAt(it).top }
             list.removeAllViews()
             selectedSplits.removeAll { it !in draftSplits.indices }
             if (selectedSplits.isEmpty()) selectMode = false
@@ -1916,7 +1926,7 @@ class MainActivity : Activity() {
                         onToggleSelected = {
                             if (!selectedSplits.add(index)) selectedSplits.remove(index)
                             if (selectedSplits.isEmpty()) selectMode = false
-                            refresh()
+                            refresh(preservePosition = true)
                         },
                         onEdit = {
                             showSplitLineDialog(
@@ -1935,11 +1945,26 @@ class MainActivity : Activity() {
                             showSplitLineActions(split, draftSplits, index, { refresh() }) {
                                 selectMode = true
                                 selectedSplits += index
-                                refresh()
+                                refresh(preservePosition = splitScroll.scrollY > 0)
                             }
                         },
                     ))
                 }
+            }
+            if (preservePosition) {
+                splitScroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+                    override fun onLayoutChange(
+                        view: View, left: Int, top: Int, right: Int, bottom: Int,
+                        oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int,
+                    ) {
+                        view.removeOnLayoutChangeListener(this)
+                        val anchor = anchorIndex?.let { list.getChildAt(it) }
+                        val scrollY = if (anchor != null && anchorOffset != null) {
+                            list.top + anchor.top + anchorOffset
+                        } else oldScrollY
+                        splitScroll.scrollTo(0, scrollY)
+                    }
+                })
             }
         }
         refreshSplits = { refresh() }
@@ -2037,7 +2062,6 @@ class MainActivity : Activity() {
                 }
             }
         }
-        val splitScroll = ScrollView(this).apply { addView(box) }
         val dialog = dialogBuilder()
             .setTitle("Split transaction")
             .setView(splitScroll)
@@ -2073,7 +2097,7 @@ class MainActivity : Activity() {
                     selectMode -> {
                         selectedSplits.clear()
                         selectMode = false
-                        refresh()
+                        refresh(preservePosition = true)
                     }
                     draftSplits == initialDraftSplits -> dialog.dismiss()
                     else -> showUnsavedEditorDialog(
